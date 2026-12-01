@@ -46,3 +46,32 @@ it("saves only the generator's validated AI bundle and keeps fallback responses 
   mocks.update.mockClear(); mocks.generate.mockResolvedValueOnce(stored.baseGuide);
   expect((await POST(request(), context)).status).toBe(200); expect(mocks.update).not.toHaveBeenCalled();
 });
+
+it("does not persist invalid generated structure or overwrite durable static evidence", async () => {
+  const stored = serializeAnalysis(savedAnalysis);
+  mocks.run.mockResolvedValue({ id: "run", commitSha: sha, analysisResult: stored });
+  const invalid = structuredClone(stored.baseGuide);
+  invalid.origin = "ai";
+  invalid.guides[0].applicability = "review";
+  mocks.generate.mockResolvedValueOnce(invalid);
+  const response = await POST(request(), context);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ origin: "fallback" });
+  expect(mocks.update).not.toHaveBeenCalled();
+});
+
+it("rejects a durable snapshot belonging to another commit before generation or saving", async () => {
+  mocks.run.mockResolvedValue({ id: "run", commitSha: sha, analysisResult: serializeAnalysis({ ...savedAnalysis, collection: { ...savedAnalysis.collection!, commitSha: "b".repeat(40) } }) });
+  expect((await POST(request(), context)).status).toBe(409);
+  expect(mocks.generate).not.toHaveBeenCalled();
+  expect(mocks.update).not.toHaveBeenCalled();
+});
+
+it("replaces a corrupt saved AI structure with the original baseline without writing it", async () => {
+  const stored = serializeAnalysis(savedAnalysis);
+  mocks.run.mockResolvedValue({ id: "run", commitSha: sha, analysisResult: stored, reviewGuide: { origin: "ai", guides: [{ sources: [{ location: "fake.ts:99" }] }] } });
+  mocks.cache.mockReturnValue(undefined);
+  const response = await POST(request(), context);
+  expect(await response.json()).toMatchObject({ origin: "fallback", commitSha: sha });
+  expect(mocks.generate).not.toHaveBeenCalled(); expect(mocks.update).not.toHaveBeenCalled();
+});

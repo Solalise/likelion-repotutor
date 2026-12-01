@@ -1,3 +1,5 @@
+import { safeExplanationText } from "@/lib/ai/guideValidation";
+import { isDeepStrictEqual } from "node:util";
 import ts from "typescript";
 import { createHash } from "node:crypto";
 import type { RepositoryAnalysis } from "@/types/analysis";
@@ -5,6 +7,7 @@ import type { GuideBundle } from "@/lib/security-lab/reviewGuide";
 import { buildReviewGuides } from "@/lib/security-lab/reviewGuide";
 import { presentGuideBundle } from "@/lib/ai/guideDisplaySteps";
 import { containsCredentialMaterial } from "@/lib/security-lab/manualAccess";
+import { analysisStageSync } from "./analysisDiagnostics";
 
 export const ANALYSIS_STORAGE_VERSION = 1;
 
@@ -55,7 +58,33 @@ export function storedGuide(bundle: GuideBundle): GuideBundle {
 
 export function serializeAnalysis(analysis: RepositoryAnalysis) {
   return { version: ANALYSIS_STORAGE_VERSION, analysis: clean(analysis) as RepositoryAnalysis,
-    baseGuide: storedGuide(presentGuideBundle({ guides: buildReviewGuides(analysis), origin: "fallback", reason: "저장된 기본 가이드" })) };
+    baseGuide: analysisStageSync("guide.generate", () => storedGuide(presentGuideBundle({ guides: buildReviewGuides(analysis), origin: "fallback", reason: "저장된 기본 가이드" }))) };
+}
+
+/** Saved AI may add validated prose only; every source and static decision must match. */
+export function validateStoredGuide(value: unknown, baseline: GuideBundle): GuideBundle | null {
+  try {
+    const bundle = JSON.parse(JSON.stringify(value)) as GuideBundle;
+    if (bundle.origin !== "ai" || !Array.isArray(bundle.guides) || bundle.guides.length !== baseline.guides.length) return null;
+    const checked = bundle.guides.map((guide, index) => {
+      const base = baseline.guides[index];
+      if (guide.sources.length !== base.sources.length || guide.steps.length !== base.steps.length) throw new Error("GUIDE_MISMATCH");
+      const prose = (value: string, original: string, markers: string[], roleObserved: boolean) => {
+        if (value === original) return original;
+        const marker = markers.find(marker => value.startsWith(original + marker));
+        if (!marker) throw new Error("GUIDE_MISMATCH");
+        const text = safeExplanationText(value.slice(original.length + marker.length));
+        if (!roleObserved && /관리자|관리 역할/.test(text)) throw new Error("UNOBSERVED_ROLE");
+        return original;
+      };
+      return { ...guide,
+        sources: guide.sources.map((source, i) => ({ ...source, reason: prose(source.reason, base.sources[i].reason, ["\nAI 코드 설명: "], base.sources[i].role === "role") })),
+        steps: guide.steps.map((step, i) => ({ ...step, explanation: prose(step.explanation, base.steps[i].explanation, ["\nAI 참고 설명: ", "\n참고: "], base.sources.some(source => source.role === "role")) })),
+      };
+    });
+    if (!isDeepStrictEqual(checked, JSON.parse(JSON.stringify(baseline.guides)))) return null;
+    return { guides: bundle.guides, origin: "ai" };
+  } catch { return null; }
 }
 
 export function restoreAnalysis(run: { analysisResult?: unknown; reviewGuide?: unknown; completedAt?: Date | null; commitSha?: string | null }, repository: string): RepositoryAnalysis | null {
@@ -65,5 +94,5 @@ export function restoreAnalysis(run: { analysisResult?: unknown; reviewGuide?: u
   if (!analysis || analysis.repository !== repository || analysis.source !== "github" || !run.commitSha
     || analysis.collection?.commitSha !== run.commitSha || !Array.isArray(analysis.files)
     || !Array.isArray(analysis.nodes) || !Array.isArray(analysis.edges) || !analysis.stats) return null;
-  return { ...analysis, analyzedAt: run.completedAt?.toISOString(), savedReviewGuides: (run.reviewGuide as GuideBundle | null) ?? stored.baseGuide };
+  return { ...analysis, analyzedAt: run.completedAt?.toISOString(), savedReviewGuides: validateStoredGuide(run.reviewGuide, stored.baseGuide) ?? stored.baseGuide };
 }

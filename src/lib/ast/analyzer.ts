@@ -19,6 +19,7 @@ import { relationKind } from "./relationDiagnostics";
 import { collectNextInputs } from "./nextInputs";
 import { identifyTechnology } from "@/lib/repository/technologyStack";
 import type { PackageManifest } from "@/types/technology";
+import { analysisStageSync } from "@/lib/repository/analysisDiagnostics";
 
 type FunctionNode = Node & { getStartLineNumber(): number; getEndLineNumber(): number; getText(): string };
 interface Candidate { node: FunctionNode; declaration: Node; name: string; qualifiedName: string; kind: FunctionInfo["kind"] }
@@ -335,14 +336,14 @@ export function analyzeSourceFiles(inputs: SourceInput[], repository = "sample-r
     httpRequests,
     databaseAccess,
     serverResponses,
-    sqlInjection: guarded(() => collectSqlInjection(sourceFiles, {
+    sqlInjection: guarded(() => analysisStageSync("security.sql-injection", () => collectSqlInjection(sourceFiles, {
       ...traceContext,
       resolveOwner: node => { const owner = enclosingCandidate(node, candidates); return owner ? ids.get(owner) : undefined; },
-    }), { version: "sqli-static-v1", findings: [], truncated: false, limitations: [], coverage: failedCoverage("SQL Injection") }),
-    xss: guarded(() => collectXss(sourceFiles, {
+    })), { version: "sqli-static-v1", findings: [], truncated: false, limitations: [], coverage: failedCoverage("SQL Injection") }),
+    xss: guarded(() => analysisStageSync("security.xss", () => collectXss(sourceFiles, {
       ...traceContext, responses: serverResponses,
       resolveOwner: node => { const owner = enclosingCandidate(node, candidates); return owner ? ids.get(owner) : undefined; },
-    }), { version: "xss-static-v1", findings: [], truncated: false, limitations: [], coverage: failedCoverage("XSS") }),
+    })), { version: "xss-static-v1", findings: [], truncated: false, limitations: [], coverage: failedCoverage("XSS") }),
     stats: {
       files: files.length,
       functions: files.flatMap((file) => file.functions).length,
@@ -352,10 +353,10 @@ export function analyzeSourceFiles(inputs: SourceInput[], repository = "sample-r
     },
   };
   try {
-    analysis.accessControl = collectAccessControl(sourceFiles, {
+    analysis.accessControl = analysisStageSync("security.access-control", () => collectAccessControl(sourceFiles, {
       analysis, nextInputs, definitions: new Map([...ids].map(([candidate, id]) => [id, candidate.node])),
       resolveOwner: node => { const owner = enclosingCandidate(node, candidates); return owner ? ids.get(owner) : undefined; },
-    });
+    }));
   } catch {
     // This additive review must never discard the existing SQLi/XSS/graph results.
     analysis.accessControl = failedAccessControlAnalysis();

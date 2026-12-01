@@ -3,6 +3,7 @@ import { gunzipSync } from "node:zlib";
 import path from "node:path";
 import type { CollectionFile, FileExclusion } from "@/types/scanCoverage";
 import type { SourceInput } from "@/types/analysis";
+import { analysisStage, analysisStageSync } from "./analysisDiagnostics";
 
 const GITHUB_API_ORIGIN = "https://api.github.com";
 const GITHUB_ARCHIVE_ORIGIN = "https://codeload.github.com";
@@ -401,28 +402,32 @@ async function downloadArchive(coordinates: GithubRepositoryCoordinates, sha: st
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), remaining);
   try {
-    const response = await fetcher(url, { headers: { Accept: "application/gzip", "User-Agent": "RepoTutor" }, signal: controller.signal, cache: "no-store" });
-    if (!response.ok) {
-      if (response.status === 404) throw new GithubRepositoryError("저장소 아카이브를 찾을 수 없습니다.", 404);
-      throw new GithubRepositoryError(`GitHub 저장소 아카이브 다운로드에 실패했습니다. (상태 코드 ${response.status})`, 502);
-    }
-    const declaredLength = Number(response.headers.get("content-length"));
-    if (Number.isFinite(declaredLength) && declaredLength > GITHUB_COLLECTION_LIMITS.maxArchiveBytes) throw new GithubRepositoryError("저장소 압축 파일이 허용 크기를 초과했습니다.", 413);
-    if (!response.body) throw new GithubRepositoryError("GitHub 저장소 아카이브 응답이 비어 있습니다.", 502);
-    const reader = response.body.getReader();
-    const chunks: Buffer[] = [];
-    let archiveBytes = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      archiveBytes += value.byteLength;
-      if (archiveBytes > GITHUB_COLLECTION_LIMITS.maxArchiveBytes) { await reader.cancel(); throw new GithubRepositoryError("저장소 압축 파일이 허용 크기를 초과했습니다.", 413); }
-      chunks.push(Buffer.from(value));
-    }
+    const { chunks, archiveBytes } = await analysisStage("github.archive.download", async () => {
+      const response = await fetcher(url, { headers: { Accept: "application/gzip", "User-Agent": "RepoTutor" }, signal: controller.signal, cache: "no-store" });
+      if (!response.ok) {
+        console.info("[repository-analysis.github-response]", { stage: "github.archive.download", status: response.status });
+        if (response.status === 404) throw new GithubRepositoryError("저장소 아카이브를 찾을 수 없습니다.", 404);
+        throw new GithubRepositoryError(`GitHub 저장소 아카이브 다운로드에 실패했습니다. (상태 코드 ${response.status})`, 502);
+      }
+      const declaredLength = Number(response.headers.get("content-length"));
+      if (Number.isFinite(declaredLength) && declaredLength > GITHUB_COLLECTION_LIMITS.maxArchiveBytes) throw new GithubRepositoryError("저장소 압축 파일이 허용 크기를 초과했습니다.", 413);
+      if (!response.body) throw new GithubRepositoryError("GitHub 저장소 아카이브 응답이 비어 있습니다.", 502);
+      const reader = response.body.getReader();
+      const chunks: Buffer[] = [];
+      let archiveBytes = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        archiveBytes += value.byteLength;
+        if (archiveBytes > GITHUB_COLLECTION_LIMITS.maxArchiveBytes) { await reader.cancel(); throw new GithubRepositoryError("저장소 압축 파일이 허용 크기를 초과했습니다.", 413); }
+        chunks.push(Buffer.from(value));
+      }
+      return { chunks, archiveBytes };
+    });
     let extracted: Buffer;
-    try { extracted = gunzipSync(Buffer.concat(chunks), { maxOutputLength: GITHUB_COLLECTION_LIMITS.maxExtractedBytes }); }
+    try { extracted = analysisStageSync("github.archive.extract", () => gunzipSync(Buffer.concat(chunks), { maxOutputLength: GITHUB_COLLECTION_LIMITS.maxExtractedBytes })); }
     catch { throw new GithubRepositoryError("저장소 압축 해제 크기가 허용 한도를 초과했거나 압축 파일이 손상되었습니다.", 413); }
-    return { ...parseTar(extracted, deadline), archiveBytes };
+    return { ...analysisStageSync("github.archive.parse", () => parseTar(extracted, deadline)), archiveBytes };
   } catch (error: unknown) {
     if (error instanceof GithubRepositoryError) throw error;
     if (error instanceof Error && error.name === "AbortError") throw new GithubRepositoryError("GitHub 저장소 다운로드 시간이 초과되었습니다.", 504);
@@ -445,7 +450,7 @@ async function loadGithubRepositoryUncached(coordinates: GithubRepositoryCoordin
   if (refresh || !metadata || now - metadata.metadataAt >= GITHUB_COLLECTION_LIMITS.cacheTtlMs) {
     apiRequestCount += 1;
     try {
-      const repository = await githubJson<GithubRepositoryResponse>(apiUrl(`/repos/${coordinates.owner}/${coordinates.repo}`), deadline, fetcher);
+      const repository = await analysisStage("github.metadata", () => githubJson<GithubRepositoryResponse>(apiUrl(`/repos/${coordinates.owner}/${coordinates.repo}`), deadline, fetcher));
       if (!repository.default_branch) throw new GithubRepositoryError("기본 브랜치가 없는 빈 저장소는 분석할 수 없습니다.", 422);
       metadata = { repository: repository.full_name || coordinates.fullName, defaultBranch: repository.default_branch, commitSha: "", checkedAt: 0, metadataAt: now };
     } catch (error: unknown) {
@@ -460,7 +465,7 @@ async function loadGithubRepositoryUncached(coordinates: GithubRepositoryCoordin
   if (archiveHeadSha) commit = { sha: archiveHeadSha };
   else {
     apiRequestCount += 1;
-    commit = await githubJson<GithubCommitResponse>(apiUrl(`/repos/${coordinates.owner}/${coordinates.repo}/commits/${encodeURIComponent(metadata.defaultBranch)}`), deadline, fetcher);
+    commit = await analysisStage("github.commit", () => githubJson<GithubCommitResponse>(apiUrl(`/repos/${coordinates.owner}/${coordinates.repo}/commits/${encodeURIComponent(metadata.defaultBranch)}`), deadline, fetcher));
   }
   if (!COMMIT_SHA.test(commit.sha)) throw new GithubRepositoryError("GitHub가 올바르지 않은 커밋 정보를 반환했습니다.", 502);
   metadata = { ...metadata, commitSha: commit.sha, checkedAt: now };
@@ -470,7 +475,7 @@ async function loadGithubRepositoryUncached(coordinates: GithubRepositoryCoordin
   if (cached) return cachedResult(cached, startedAt, apiRequestCount);
   const archive = await downloadArchive(coordinates, commit.sha, deadline, fetcher);
   const eligible = archive.files.sort((a, b) => a.path.localeCompare(b.path));
-  const selection = selectWithinLimits(eligible);
+  const selection = analysisStageSync("github.files.collect", () => selectWithinLimits(eligible));
   const sources = selection.files.map((file) => ({ path: file.path, content: file.content.toString("utf8") }));
   const totalBytes = sources.reduce((sum, source) => sum + Buffer.byteLength(source.content, "utf8"), 0);
   const partial = sources.length < eligible.length;

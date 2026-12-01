@@ -11,6 +11,7 @@ import type { SecurityRecordDraft } from "@/types/securityTestRecord";
 const hooks = vi.hoisted(() => ({ scope: "root", cursor: 0, slots: new Map<string, unknown[]>(), refresh: vi.fn(), effects: [] as (() => (() => void))[] }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
   useCallback: (fn: unknown) => fn,
+  useMemo: (factory: () => unknown) => factory(),
   useEffect: (effect: () => (() => void)) => { hooks.effects.push(effect); },
   useState: (initial: unknown) => {
     const index = hooks.cursor++, slots = hooks.slots.get(hooks.scope)!;
@@ -175,7 +176,7 @@ it("preserves results on commit failure, retries only the SHA check, and enables
   fetcher.mockResolvedValueOnce(Response.json({ message: "failed" }, { status: 503 }));
   render(); hooks.effects.at(-1)!();
   await vi.waitFor(() => expect(hooks.slots.get("root")).toContainEqual(expect.objectContaining({ failed: true })));
-  expect(findings(render())).toHaveLength(1); expect(analysisButton().props.disabled).toBe(true);
+  expect(findings(render())).toHaveLength(1); expect(analysisButton().props.disabled).toBe(false);
   const retry = nodes(render()).find(n => n.type === "button" && n.props.children === "최신 상태 다시 확인")!;
   (retry.props.onClick as () => void)();
   await checkLatest("b".repeat(40));
@@ -185,4 +186,30 @@ it("preserves results on commit failure, retries only the SHA check, and enables
   await analyze(render()); expect(findings(render())).toHaveLength(2);
   expect(findings(render())[1].props.archived).toBe(true);
   await checkLatest("b".repeat(40)); expect(analysisButton().props.disabled).toBe(true);
+});
+
+it("allows manual reanalysis after HEAD failure while retaining snapshots and records on failure and success", async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ analysis: initial })); render(); hooks.effects[0]();
+  await vi.waitFor(() => expect(findings(render())).toHaveLength(1));
+  const original = findings(render())[0].props.analysis, oldKey = String(panels(render())[0].key);
+  provider(oldKey).props.value.update("finding:SQL_INJECTION:sqli:1", {}, (previous: SecurityRecordDraft) => ({ ...previous, memo: "MANUAL-RECORD-RETAINED" }));
+  fetcher.mockResolvedValueOnce(Response.json({ message: "HEAD failed" }, { status: 503 }));
+  render(); hooks.effects.at(-1)!();
+  await vi.waitFor(() => expect(analysisButton().props.disabled).toBe(false));
+  expect(analysisCalls()).toHaveLength(0);
+  let reject!: (reason: Error) => void;
+  fetcher.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const tree = render(), pending = analyze(tree); await analyze(tree);
+  expect(analysisCalls()).toHaveLength(1); expect(analysisButton().props.disabled).toBe(true);
+  reject(new Error("analysis failed")); await pending;
+  expect(findings(render())[0].props.analysis).toBe(original);
+  expect(provider(oldKey).props.value.drafts["finding:SQL_INJECTION:sqli:1"].memo).toBe("MANUAL-RECORD-RETAINED");
+  expect(analysisButton().props.disabled).toBe(false);
+  const nextSha = "7635bdd" + "b".repeat(33);
+  fetcher.mockResolvedValueOnce(Response.json({ ...initial, collection: { ...initial.collection, commitSha: nextSha } }));
+  await analyze(render());
+  expect(findings(render())).toHaveLength(2);
+  expect((findings(render())[0].props.analysis as RepositoryAnalysis).collection?.commitSha).toBe(nextSha);
+  expect(findings(render())[1].props.archived).toBe(true);
+  expect(provider(oldKey, true).props.value.drafts["finding:SQL_INJECTION:sqli:1"].memo).toBe("MANUAL-RECORD-RETAINED");
 });

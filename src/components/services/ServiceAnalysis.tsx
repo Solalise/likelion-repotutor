@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { RepositoryAnalysis } from "@/types/analysis";
 import { SqlInjectionFindings } from "@/components/repository/SqlInjectionFindings";
@@ -58,6 +58,7 @@ function AnalysisSession({ connectionId, status, repository }: { connectionId: s
   const commitKey = JSON.stringify([connectionId, analyzedSha, branch, commitAttempt]);
   const commitState = !latest ? "idle" : head?.key !== commitKey ? "checking" : head.failed ? "failed"
     : head.sha === analyzedSha?.toLowerCase() ? "current" : "changed";
+  const canAnalyze = restoreState !== "loading" && (!latest || commitState === "changed" || commitState === "failed");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -109,31 +110,7 @@ function AnalysisSession({ connectionId, status, repository }: { connectionId: s
   }, [connectionId, analyzedSha, commitKey, latest?.repository]);
   const name = latest?.repository ?? repository;
   const stack = [...new Set([...(latest?.technology?.frameworks ?? []), ...(latest?.technology?.databases ?? []), ...(latest?.technology?.persistence ?? [])])];
-  return <SqliObservationHistoryProvider><XssObservationHistoryProvider><section className={styles.workspace} aria-labelledby="service-analysis-title">
-    <header className={styles.projectHeader}><span className={styles.projectIcon}><Github size={32} aria-hidden="true" /></span><div><h2 id="service-analysis-title">{name?.split("/").at(-1) ?? "내 웹서비스"}</h2><p>{name?.split("/")[0] ?? "GitHub"} · GitHub 저장소</p></div><span className={styles.status}>{busy ? "분석 중" : latest ? "분석 완료 · 저장된 결과" : restoreState === "loading" ? "분석 결과 조회 중" : restoreState === "failed" ? "분석 결과 조회 실패" : status === "RUNNING" ? "분석 진행 중" : "미분석 · 저장된 결과 없음"}</span></header>
-    {stack.length > 0 && <div className={styles.tags}>{stack.map(tech => <span key={tech}>{tech}</span>)}</div>}
-    <section className={styles.panel}><div className={styles.panelHeading}><h3>프로젝트 분석 현황</h3>
-    <button type="button" className={styles.secondary} disabled={busy || restoreState === "loading" || Boolean(latest && commitState !== "changed")} onClick={async () => {
-      if (inFlight.current || restoreState === "loading" || (latest && commitState !== "changed")) return;
-      inFlight.current = true;
-      setBusy(true); setMessage("재분석 중에도 기존 결과와 기록을 읽을 수 있습니다. 편집과 실행은 잠시 차단됩니다.");
-      try { const next = await requestServiceFindings(connectionId); setSnapshots(previous => retainServiceAnalysis(previous, next)); setAnalyzedAt(next.analyzedAt); setRestoreState("loaded"); setCommitAttempt(value => value + 1); setMessage("분석 결과를 저장했습니다. 아래 카드에서 유형별 분석 상태와 정적 후보를 확인하세요."); router.refresh(); }
-      catch (error) { setMessage(error instanceof Error ? error.message : "분석을 완료하지 못했습니다."); }
-      finally { inFlight.current = false; setBusy(false); }
-    }}><RefreshCw size={16} aria-hidden="true" />{busy ? "분석 중…" : latest ? commitState === "current" ? "최신 분석 상태" : commitState === "checking" ? "최신 커밋 확인 중…" : commitState === "failed" ? "최신 상태 확인 필요" : "최신 코드로 다시 분석" : "저장소 분석 실행"}</button></div>
-    {latest && <p role="status" className={styles.note}>{commitState === "checking" ? "저장된 결과를 표시하며 GitHub 최신 커밋을 확인하고 있습니다…"
-      : commitState === "current" ? "최신 분석 상태 · 분석 커밋과 브랜치 최신 커밋이 같습니다."
-      : commitState === "changed" ? `코드 변경 감지 · ${head?.branch} 브랜치에 새 커밋 ${head?.sha?.slice(0, 7)}이 있습니다. 저장된 결과는 이전 분석 커밋 기준입니다.`
-      : "최신 상태 확인 실패 · 저장된 분석 결과는 유지됩니다."}</p>}
-    {latest && commitState === "failed" && <button type="button" className={styles.secondary} disabled={busy} onClick={() => setCommitAttempt(value => value + 1)}>최신 상태 다시 확인</button>}
-    <div className={styles.metrics}><div><span>전체 파일</span><strong>{latest?.collection?.repositoryFiles ?? "—"}</strong></div><div><span>분석한 파일</span><strong>{latest ? latest.files.length : "—"}</strong></div><div><span>정적 의심 후보</span><strong>{latest ? reviewKinds.reduce((sum, kind) => sum + scanPresentation(latest, kind).candidates, 0) : "—"}</strong></div></div>
-    <div className={styles.analysisMeta}><span><GitCommitHorizontal size={17} aria-hidden="true" />분석 커밋 <code title={latest?.collection?.commitSha}>{latest?.collection?.commitSha?.slice(0, 7) ?? "결과 조회 후 표시"}</code></span>{latest && <a href="#service-analysis-details" onClick={() => { const panel = document.getElementById("service-analysis-details"); if (panel instanceof HTMLDetailsElement) panel.open = true; }}>상세 분석 보기 →</a>}</div>
-    {latest && analyzedAt && <p className={styles.note}>마지막 분석 일시: <time dateTime={analyzedAt}>{new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Seoul" }).format(new Date(analyzedAt))}</time> · 분석기 {latest.scannerRevision ?? "버전 정보 없음"}</p>}
-    {restoreState === "loading" && !latest && <p role="status">저장된 분석 결과 조회 중…</p>}
-    {restoreState === "failed" && <button type="button" className={styles.secondary} onClick={() => { setRestoreState("loading"); setRestoreAttempt(value => value + 1); }}>저장 결과 다시 조회</button>}
-    <p role="status" className="vl-small">{message}</p>
-    <p className={styles.note}>정적 후보가 없더라도 취약점이 없다는 의미는 아닙니다.</p></section>
-    {[...snapshots].reverse().map((snapshot, index) => <section key={snapshot.id} aria-label={index === 0 ? "현재 분석 기록" : "이전 분석 기록"}>
+  const snapshotPanels = useMemo(() => [...snapshots].reverse().map((snapshot, index) => <section key={snapshot.id} aria-label={index === 0 ? "현재 분석 기록" : "이전 분석 기록"}>
       {index !== 0 && <><h3>이전 분석의 기록 · 읽기 전용</h3><p>분석 커밋: <code title={snapshot.analysis.collection?.commitSha}>{snapshot.analysis.collection?.commitSha?.slice(0, 7) ?? "확인되지 않음"}</code> · 분석 화면 #{snapshot.id}</p></>}
       {index !== 0 && <p>이 화면의 기록과 서버 응답은 이전 분석에만 속합니다. 현재 분석의 검증 결과가 아닙니다. 같은 SHA라도 후보 또는 분석 구조가 달라지면 별도 기록으로 보관합니다.</p>}
       <fieldset disabled={busy || index !== 0} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
@@ -146,6 +123,31 @@ function AnalysisSession({ connectionId, status, repository }: { connectionId: s
           <SqlInjectionFindings analysis={snapshot.analysis} connectionId={connectionId} archived={index !== 0} />
         </fieldset>
       </details>
-    </section>)}
+    </section>), [snapshots, busy, connectionId]);
+  return <SqliObservationHistoryProvider><XssObservationHistoryProvider><section className={styles.workspace} aria-labelledby="service-analysis-title">
+    <header className={styles.projectHeader}><span className={styles.projectIcon}><Github size={32} aria-hidden="true" /></span><div><h2 id="service-analysis-title">{name?.split("/").at(-1) ?? "내 웹서비스"}</h2><p>{name?.split("/")[0] ?? "GitHub"} · GitHub 저장소</p></div><span className={styles.status}>{busy ? "분석 중" : latest ? "분석 완료 · 저장된 결과" : restoreState === "loading" ? "분석 결과 조회 중" : restoreState === "failed" ? "분석 결과 조회 실패" : status === "RUNNING" ? "분석 진행 중" : "미분석 · 저장된 결과 없음"}</span></header>
+    {stack.length > 0 && <div className={styles.tags}>{stack.map(tech => <span key={tech}>{tech}</span>)}</div>}
+    <section className={styles.panel}><div className={styles.panelHeading}><h3>프로젝트 분석 현황</h3>
+    <button type="button" className={styles.secondary} disabled={busy || !canAnalyze} onClick={async () => {
+      if (inFlight.current || !canAnalyze) return;
+      inFlight.current = true;
+      setBusy(true); setMessage("재분석 중에도 기존 결과와 기록을 읽을 수 있습니다. 편집과 실행은 잠시 차단됩니다.");
+      try { const next = await requestServiceFindings(connectionId); setSnapshots(previous => retainServiceAnalysis(previous, next)); setAnalyzedAt(next.analyzedAt); setRestoreState("loaded"); setCommitAttempt(value => value + 1); setMessage("분석 결과를 저장했습니다. 아래 카드에서 유형별 분석 상태와 정적 후보를 확인하세요."); router.refresh(); }
+      catch (error) { setMessage(error instanceof Error ? error.message : "분석을 완료하지 못했습니다."); }
+      finally { inFlight.current = false; setBusy(false); }
+    }}><RefreshCw size={16} aria-hidden="true" />{busy ? "분석 중…" : latest ? commitState === "current" ? "최신 분석 상태" : commitState === "checking" ? "최신 커밋 확인 중…" : commitState === "failed" ? "수동으로 다시 분석" : "최신 코드로 다시 분석" : "저장소 분석 실행"}</button></div>
+    {latest && <p role="status" className={styles.note}>{commitState === "checking" ? "저장된 결과를 표시하며 GitHub 최신 커밋을 확인하고 있습니다…"
+      : commitState === "current" ? "최신 분석 상태 · 분석 커밋과 브랜치 최신 커밋이 같습니다."
+      : commitState === "changed" ? `코드 변경 감지 · ${head?.branch} 브랜치에 새 커밋 ${head?.sha?.slice(0, 7)}이 있습니다. 저장된 결과는 이전 분석 커밋 기준입니다.`
+      : "최신 상태 확인 실패 · 저장된 분석 결과는 유지됩니다."}</p>}
+    {latest && commitState === "failed" && <button type="button" className={styles.secondary} disabled={busy} onClick={() => setCommitAttempt(value => value + 1)}>최신 상태 다시 확인</button>}
+    <div className={styles.metrics}><div><span>전체 파일</span><strong>{latest?.collection?.repositoryFiles ?? "—"}</strong></div><div><span>분석한 파일</span><strong>{latest ? latest.files.length : "—"}</strong></div><div><span>정적 의심 후보</span><strong>{latest ? reviewKinds.reduce((sum, kind) => sum + scanPresentation(latest, kind).candidates, 0) : "—"}</strong></div></div>
+    <div className={styles.analysisMeta}><span><GitCommitHorizontal size={17} aria-hidden="true" />분석 커밋 <code title={latest?.collection?.commitSha}>{latest?.collection?.commitSha?.slice(0, 7) ?? "결과 조회 후 표시"}</code></span>{latest && <a href="#service-analysis-details" onClick={() => { const panel = document.getElementById("service-analysis-details"); if (panel instanceof HTMLDetailsElement) panel.open = true; }}>상세 분석 보기 →</a>}</div>
+    {latest && analyzedAt && <p className={styles.note}>마지막 분석 일시: <time dateTime={analyzedAt}>{new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Seoul" }).format(new Date(analyzedAt))}</time> · 분석기 {latest.scannerRevision ?? "버전 정보 없음"}</p>}
+    {restoreState === "loading" && !latest && <p role="status">저장된 분석 결과 조회 중…</p>}
+    {restoreState === "failed" && <button type="button" className={styles.secondary} onClick={() => { setRestoreState("loading"); setRestoreAttempt(value => value + 1); }}>저장 결과 다시 조회</button>}
+    <p role="status" className="vl-small">{message}</p>
+    <p className={styles.note}>정적 후보가 없더라도 취약점이 없다는 의미는 아닙니다.</p></section>
+    {snapshotPanels}
   </section></XssObservationHistoryProvider></SqliObservationHistoryProvider>;
 }

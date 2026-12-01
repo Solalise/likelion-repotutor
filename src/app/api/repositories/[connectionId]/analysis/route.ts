@@ -1,11 +1,13 @@
+import { timedRoute } from "@/lib/performance";
 import { requireUserId } from "@/lib/auth/currentUser";
-import { db } from "@/lib/db";
+import { db as database } from "@/lib/db";
+import { timedQueries } from "@/lib/performance";
 import { requireRepositoryAccess, repositoryAccessResponse, repositoryJson } from "@/lib/github/repositoryAccess";
 import { restoreAnalysis } from "@/lib/repository/persistedAnalysis";
 import { Prisma } from "@prisma/client";
 
 /** Read-only restoration: never collect sources, run AST analysis or call AI. */
-export async function GET(_request: Request, context: { params: Promise<{ connectionId: string }> }) {
+async function get(_request: Request, context: { params: Promise<{ connectionId: string }> }) {
   let userId: string;
   try { userId = await requireUserId(); }
   catch { return repositoryJson({ message: "로그인이 필요합니다." }, { status: 401 }); }
@@ -25,3 +27,7 @@ export async function GET(_request: Request, context: { params: Promise<{ connec
     return repositoryJson({ analysis });
   } catch (error) { return repositoryAccessResponse(error); }
 }
+
+const db = timedQueries(database, "analysis-api");
+
+export const GET = timedRoute("api.analysis", get);

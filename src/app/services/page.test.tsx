@@ -2,10 +2,10 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn(), sync: vi.fn(), access: vi.fn(), redirect: vi.fn(), refresh: vi.fn() }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), list: vi.fn(), sync: vi.fn(), permissions: vi.fn(), access: vi.fn(), redirect: vi.fn(), refresh: vi.fn() }));
 vi.mock("@/auth", () => ({ auth: mocks.auth, signIn: vi.fn(), signOut: vi.fn() }));
 vi.mock("@/lib/db", () => ({ db: { userRepository: { findMany: mocks.list } } }));
-vi.mock("@/lib/github/installations", () => ({ syncAllUserInstallations: mocks.sync }));
+vi.mock("@/lib/github/installations", () => ({ syncAllUserInstallations: mocks.sync, listUserRepositoryPermissions: mocks.permissions }));
 vi.mock("@/lib/github/repositoryAccess", () => ({ requireRepositoryAccess: mocks.access }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect, useRouter: () => ({ refresh: mocks.refresh }), usePathname: () => "/services" }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -18,7 +18,7 @@ import LegacyPage from "@/app/legacy/learning/page";
 
 const params = (connected?: string) => ({ searchParams: Promise.resolve({ connected }) });
 function html(element: ReactElement) { return renderToStaticMarkup((element.props as { children: ReactElement }).children); }
-beforeEach(() => { vi.resetAllMocks(); mocks.sync.mockResolvedValue(0); mocks.access.mockResolvedValue({}); mocks.list.mockResolvedValue([]); });
+beforeEach(() => { vi.resetAllMocks(); mocks.sync.mockResolvedValue(0); mocks.permissions.mockResolvedValue([{ installationId: "7", repository: { id: 21, full_name: "org/app", default_branch: "main" } }]); mocks.access.mockResolvedValue({}); mocks.list.mockResolvedValue([]); });
 
 it("uses the VulnLab shell and existing login without loading private services for guests", async () => {
   mocks.auth.mockResolvedValue(null);
@@ -30,15 +30,25 @@ it("uses the VulnLab shell and existing login without loading private services f
   expect(markup).not.toContain("함수 그래프");
 });
 
+it("does not expose locally stored repository metadata when live permission is removed", async () => {
+  mocks.auth.mockResolvedValue({ user: { id: "user-a" } });
+  mocks.permissions.mockResolvedValue([]);
+  mocks.list.mockResolvedValue([{ id: "private", installation: { installationId: "7" }, repository: { githubRepositoryId: "21", fullName: "org/private" } }]);
+  expect(html(await Page(params()))).not.toContain("org/private");
+  expect(mocks.sync).not.toHaveBeenCalled();
+  expect(mocks.list.mock.calls[0][0].select.repository.select.analysisRuns.select).toEqual({ status: true });
+});
+
 it.each([true, false])("keeps analysis/preparation accessible independently of saved deployment state (%s)", registered => {
   return checkBasicFlow(registered);
 });
 
 async function checkBasicFlow(registered: boolean) {
   mocks.auth.mockResolvedValue({ user: { id: "user-a" } });
-  mocks.list.mockResolvedValue([{ id: "connection-a", vercelUrl: registered ? "https://test.vercel.app" : null, deploymentOwnershipStatus: registered ? "VERIFIED" : "UNVERIFIED", deploymentVerifiedAt: registered ? new Date() : null, installation: { suspendedAt: null }, repository: { fullName: "org/app", defaultBranch: "main", analysisRuns: [{ status: "COMPLETED", stats: { sqlInjection: { candidates: 99 } }, sourceCode: "SECRET_FINDING_PATH" }] } }]);
+  mocks.list.mockResolvedValue([{ id: "connection-a", vercelUrl: registered ? "https://test.vercel.app" : null, deploymentOwnershipStatus: registered ? "VERIFIED" : "UNVERIFIED", deploymentVerifiedAt: registered ? new Date() : null, installation: { installationId: "7", suspendedAt: null }, repository: { githubRepositoryId: "21", fullName: "org/app", defaultBranch: "main", analysisRuns: [{ status: "COMPLETED", stats: { sqlInjection: { candidates: 99 } }, sourceCode: "SECRET_FINDING_PATH" }] } }]);
   const markup = html(await Page(params("connection-a")));
-  expect(mocks.sync).toHaveBeenCalledWith("user-a");
+  expect(mocks.permissions).toHaveBeenCalledWith("user-a");
+  expect(mocks.sync).not.toHaveBeenCalled();
   expect(mocks.access).toHaveBeenCalledWith("user-a", "connection-a");
   expect(mocks.list.mock.calls[0][0].where).toEqual({ userId: "user-a", active: true, removedAt: null });
   expect(markup).toContain("org/app"); expect(markup).not.toContain("https://test.vercel.app");

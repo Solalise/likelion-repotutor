@@ -1,3 +1,4 @@
+import { safeText, safeExplanationText } from "./guideValidation";
 import "server-only";
 import { createHash } from "node:crypto";
 import ts from "typescript";
@@ -65,15 +66,6 @@ SQL: applicability and parameter binding. XSS: input/storage/output; observe har
 ${GUIDE_OUTPUT_INSTRUCTION}
 ${JSON.stringify({ technology, input })}`;
 }
-function safeText(value: unknown, max = 220) {
-  if (typeof value !== "string" || !value.trim() || value.length > max || containsCredentialMaterial(value)
-    || /https?:|[\\/]|`|<[^>]*>|(?:\.[cm]?[jt]sx?\b)|:\d|@|javascript:|onerror|onload|union\s+select|curl|fetch\s*\(|document\.|우회|탈취|스크립트.{0,12}(?:삽입|생성)|(?:검사|필터).{0,6}(?:없습니다|없음|없거나)|이스케이프.{0,8}(?:미적용|미사용)|취약점.{0,8}확정(?:입니다|됐|되었|됩니다)/i.test(value.replace(/\bA\/B\b/g, "A B"))) throw new Error("UNSAFE_GUIDE_TEXT");
-  const allowed = new Set(["SQL", "HTML", "DB", "API", "ORM", "JSX", "XSS", "IDOR", "MongoDB", "Mongoose", "FormData", "Next", "js", "React", "Prisma", "PostgreSQL", "MySQL", "SQLite", "TypeORM", "Sequelize", "Drizzle", "A", "B"]);
-  if ((value.match(/[A-Za-z_$][A-Za-z0-9_$]*/g) ?? []).some(word => !allowed.has(word))) throw new Error("UNSUPPORTED_NAME");
-  // Named service screens cannot be introduced in prose; actual labels are materialized below.
-  if (/(?:결제|주문|장바구니|문의|게시판|관리자 페이지|관리자 화면)/.test(value)) throw new Error("INVENTED_FEATURE_NAME");
-  return value.trim();
-}
 export function validateGuideSelection(value: unknown, base: ProjectGuide[]): ProjectGuide[] {
   const rows = (value as { guides?: unknown[] })?.guides;
   if (!Array.isArray(rows) || rows.length !== 4) throw new Error("INVALID_GUIDE");
@@ -139,11 +131,7 @@ export function validateGuideExplanations(value: unknown, context: ReturnType<ty
   if (!raw.codeExplanations || typeof raw.codeExplanations !== "object" || Array.isArray(raw.codeExplanations)) throw new Error("INVALID_EXPLANATION_REFERENCE");
   const codes = raw.codeExplanations as Record<string, unknown>;
   if (Object.keys(codes).sort().join(",") !== context.map(source => source.key).sort().join(",")) throw new Error("INVALID_EXPLANATION_REFERENCE");
-  const check = (text: unknown) => {
-    const checked = safeText(text, 180); // Existing privacy, location, name and attack restrictions remain unchanged.
-    if (/안전(?:합니다|함)|차단(?:됩니다|됨)|검증(?:되었습니다|완료)|취약(?:합니다|함)|실행(?:되었습니다|됨)|현재 구현은/.test(checked)) throw new Error("UNCONFIRMED_SECURITY_CLAIM");
-    return checked;
-  };
+  const check = safeExplanationText;
   const projectExplanation = check(raw.projectExplanation);
   if (!context.some(source => source.role === "role") && /관리자|관리 역할/.test(projectExplanation)) throw new Error("UNOBSERVED_ROLE");
   return { projectExplanation, codeExplanations: Object.fromEntries(context.map(source => {

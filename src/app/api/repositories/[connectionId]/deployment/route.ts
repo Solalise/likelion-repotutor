@@ -1,12 +1,14 @@
+import { timedRoute } from "@/lib/performance";
 import { requireUserId } from "@/lib/auth/currentUser";
-import { db } from "@/lib/db";
+import { db as database } from "@/lib/db";
+import { timedQueries } from "@/lib/performance";
 import { requireRepositoryAccess, repositoryAccessResponse, repositoryJson } from "@/lib/github/repositoryAccess";
 import { normalizeVercelUrl, repositoryDeployment } from "@/lib/repository/deployment";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ connectionId: string }> };
 
-export async function GET(_request: Request, context: Context) {
+async function get(_request: Request, context: Context) {
   let userId: string;
   try { userId = await requireUserId(); }
   catch { return repositoryJson({ message: "로그인이 필요합니다." }, { status: 401 }); }
@@ -64,3 +66,7 @@ export async function PATCH(request: Request, context: Context) {
     });
   } catch (error) { return repositoryAccessResponse(error); }
 }
+
+const db = timedQueries(database, "deployment-api");
+
+export const GET = timedRoute("api.deployment", get);

@@ -1,4 +1,4 @@
-﻿import { auth } from "@/auth";
+﻿import { requestSession as auth } from "@/lib/auth/requestSession";
 import { PlatformFrame } from "./PlatformFrame";
 import type { ReactNode } from "react";
 export { PlatformBrand } from "./PlatformFrame";

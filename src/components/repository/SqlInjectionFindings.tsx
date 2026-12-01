@@ -79,7 +79,7 @@ export function SqlInjectionFindings({ analysis, connectionId, archived = false 
           </>}
         </dl>
         <h4>관련 코드 위치</h4>
-        <SourceCodeViewer key={selected.id} sourceCode={source || selected.code} startLine={source ? firstLine : selected.line} highlightLine={selected.line} />
+        <SourceCodeViewer key={`source:${selected.id}`} sourceCode={source || selected.code} startLine={source ? firstLine : selected.line} highlightLine={selected.line} />
         {selected.type === "XSS" && <><h4>입력 출처</h4>{selected.inputSources.length ? <ul>{selected.inputSources.map((item, index) => <li key={index}>{item.description} · {item.filePath}:{item.line}<pre><code>{item.code}</code></pre></li>)}</ul> : <p>지원하는 입력 출처를 확인하지 못했습니다.</p>}</>}
         <h4>탐지 근거와 입력·{selected.type === "XSS" ? "HTML" : "SQL"} 관계</h4>
         <ol>{selected.evidence.map((item, index) => <li key={`${item.filePath}:${item.line}:${index}`}>
@@ -89,7 +89,7 @@ export function SqlInjectionFindings({ analysis, connectionId, archived = false 
         <h4>안전한 수정 방법</h4><p>{selected.remediation}</p>
         <h4>추가 확인 사항</h4><ul>{selected.limitations.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}</ul>
         <p>이 정적 분석 항목은 실제 실행 여부나 SQLi 성공을 판정하지 않습니다. HTTP 관찰 결과와 사용자 판단은 아래 검사 흐름에서 별도로 관리합니다.</p>
-        <details key={selected.id}>
+        <details key={`records:${selected.id}`}>
           <summary>검사 결과 수동 기록 · 수정 및 재검증</summary>
           <SecurityTargetRecords scope={`finding:${selected.type}:${selected.id}`} kind={selected.type} suggestion={suggestedTarget}
             codeLocation={`${selected.filePath}:${selected.line}–${selected.endLine}`} />

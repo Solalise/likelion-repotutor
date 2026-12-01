@@ -10,7 +10,7 @@ vi.mock("@/lib/db", () => ({ db: {
 } }));
 vi.mock("./api", () => ({ getGitHubUserAccessToken: mocks.token, githubJson: mocks.json }));
 
-import { findAccessibleInstallation, listAccessibleRepositories, saveAndSyncInstallation, syncAllUserInstallations } from "./installations";
+import { createInstallationPermissionReader, findAccessibleInstallation, listAccessibleRepositories, listUserRepositoryPermissions, saveAndSyncInstallation, syncAllUserInstallations } from "./installations";
 
 const installation: GitHubInstallationPayload = {
   id: 7, account: { id: 1, login: "org", type: "Organization" }, repository_selection: "selected",
@@ -26,6 +26,46 @@ beforeEach(() => {
   mocks.token.mockResolvedValue("user-token");
   mocks.installation.mockResolvedValue({ id: "db-installation" });
   mocks.repository.mockResolvedValue({ id: "db-repository" });
+});
+
+it("shares token and live permission snapshots only inside one user/list request", async () => {
+  mocks.json.mockImplementation(async path => path.startsWith("/user/installations?")
+    ? { total_count: 1, installations: [installation] } : { total_count: 1, repositories: [repository] });
+  const reader = createInstallationPermissionReader("user-a");
+  const checks = await Promise.all([reader.findAccessibleInstallation("user-a", "7"), reader.findAccessibleInstallation("user-a", "7")]);
+  await Promise.all(checks.map(check => reader.listAccessibleRepositories("7", check.token)));
+  expect(mocks.token).toHaveBeenCalledTimes(1); expect(mocks.json).toHaveBeenCalledTimes(2);
+  expect(reader.metrics.githubCalls).toBe(2);
+  await expect(reader.findAccessibleInstallation("user-b", "7")).rejects.toThrow();
+  const fresh = createInstallationPermissionReader("user-a");
+  const check = await fresh.findAccessibleInstallation("user-a", "7"); await fresh.listAccessibleRepositories("7", check.token);
+  expect(mocks.token).toHaveBeenCalledTimes(2); expect(mocks.json).toHaveBeenCalledTimes(4);
+  for (const write of [mocks.installation, mocks.repository, mocks.connection, mocks.revoke]) expect(write).not.toHaveBeenCalled();
+});
+
+it("checks live listing permissions without any sync writes (two repositories: seven writes become zero)", async () => {
+  mocks.json.mockImplementation(async path => path.startsWith("/user/installations?")
+    ? { total_count: 1, installations: [installation] }
+    : { total_count: 2, repositories: [repository, { ...repository, id: 22, full_name: "org/second" }] });
+  await syncAllUserInstallations("user-a");
+  expect(mocks.installation.mock.calls.length + mocks.repository.mock.calls.length + mocks.connection.mock.calls.length + mocks.revoke.mock.calls.length).toBe(7);
+  [mocks.installation, mocks.repository, mocks.connection, mocks.revoke].forEach(mock => mock.mockClear());
+  expect(await listUserRepositoryPermissions("user-a")).toHaveLength(2);
+  for (const write of [mocks.installation, mocks.repository, mocks.connection, mocks.revoke]) expect(write).not.toHaveBeenCalled();
+});
+
+it("reads independent installation repositories concurrently and excludes suspended/revoked permissions", async () => {
+  let resolve!: (value: unknown) => void;
+  mocks.json.mockImplementation(async path => {
+    if (path.startsWith("/user/installations?")) return { total_count: 3, installations: [installation, { ...installation, id: 8 }, { ...installation, id: 9, suspended_at: "2026-11-24T00:00:00Z" }] };
+    if (path.startsWith("/user/installations/7/")) return new Promise(done => { resolve = done; });
+    return { total_count: 1, repositories: [{ ...repository, permissions: { pull: false } }] };
+  });
+  const pending = listUserRepositoryPermissions("user-a");
+  await vi.waitFor(() => expect(mocks.json).toHaveBeenCalledWith(expect.stringContaining("/8/repositories"), "user-token", expect.anything()));
+  resolve({ total_count: 1, repositories: [repository] });
+  expect(await pending).toEqual([{ installationId: "7", repository }]);
+  expect(mocks.json.mock.calls.some(([path]) => path.includes("/9/repositories"))).toBe(false);
 });
 
 describe("installation permission reconciliation", () => {

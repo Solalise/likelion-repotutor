@@ -46,7 +46,33 @@ it("shows four saved manual outcomes and a record progress count without declari
   const output = await html();
   for (const label of ["문제 관찰", "기대 동작 일치", "판정 불가", "해당 없음", "수동 판정 기록 4/4", "Expected synthetic behavior", "Observed synthetic result", "Manual code review and approved synthetic test", "User memo", "src/query.ts:9"]) expect(output).toContain(label);
   expect(output).toContain("실제 보안 검증 완료나 사이트 전체의 안전성을 뜻하지 않습니다");
-  expect(output).not.toContain("수정 전후 비교"); expect(output).not.toContain("AI 코드 수정");
+  expect(output).toContain("수정 전후 분석 비교"); expect(output).not.toContain("AI 코드 수정");
+});
+
+it("compares two durable successes with no cache and keeps manual commit records separate", async () => {
+  const { comparisonFixture } = await import("@/lib/results/analysisComparison.fixtures");
+  const before = comparisonFixture(), after = comparisonFixture(true);
+  mocks.latest.mockResolvedValueOnce(after.run).mockResolvedValueOnce(before.run);
+  mocks.records.mockResolvedValue([record("XSS", "OBSERVED", { sha: before.run.commitSha, notes: "BEFORE-MANUAL" }), record("XSS", "NOT_OBSERVED", { sha: after.run.commitSha, notes: "AFTER-MANUAL" })]);
+  const output = await html();
+  for (const text of ["수정 전후 분석 비교", "이전 성공 분석", "현재 성공 분석", "분석 일시", "신규 후보 1개", "유지된 후보 1개", "더 이상 관찰되지 않는 후보 1개", "줄 번호와 후보 ID", "취약점 해결을 확정하지 않습니다", "AFTER-MANUAL"]) expect(output).toContain(text);
+  expect(output).not.toContain("BEFORE-MANUAL");
+  expect(output).toContain(`?commit=${before.run.commitSha}`);
+  expect(mocks.latest).toHaveBeenCalledTimes(2);
+  expect(mocks.latest.mock.calls[1][0]).toMatchObject({ where: { requestedByUserId: "user-1", repositoryId: "repo-1", source: "CONNECTED_REPOSITORY", status: "COMPLETED", commitSha: { not: after.run.commitSha } } });
+  expect(mocks.latest.mock.calls[1][0].where.OR).toBeDefined();
+});
+
+it("keeps manual results available when comparison lookup or snapshot restoration fails", async () => {
+  const { comparisonFixture } = await import("@/lib/results/analysisComparison.fixtures");
+  const after = comparisonFixture(true);
+  mocks.records.mockResolvedValue([record("XSS", "OBSERVED", { sha: after.run.commitSha, notes: "PRESERVED-MANUAL" })]);
+  mocks.latest.mockResolvedValueOnce(after.run).mockRejectedValueOnce(new Error("private db error"));
+  let output = await html();
+  expect(output).toContain("비교할 분석 근거를 조회하지 못했습니다");
+  expect(output).toContain("PRESERVED-MANUAL"); expect(output).not.toContain("private db error");
+  mocks.latest.mockResolvedValueOnce(after.run).mockResolvedValueOnce({ ...comparisonFixture().run, analysisResult: {} });
+  output = await html(); expect(output).toContain("저장된 분석 근거를 복원하지 못해"); expect(output).toContain("PRESERVED-MANUAL");
 });
 it("distinguishes missing records from a DB failure", async () => {
   const empty = await html(); expect(empty).toContain("수동 판정 기록 0/4"); expect(empty).toContain("미기록");

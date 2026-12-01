@@ -13,7 +13,7 @@ export class GitHubApiError extends Error {
 
 export function githubHeaders(token: string, extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
-  headers.set("Accept", "application/vnd.github+json");
+  if (!headers.has("Accept")) headers.set("Accept", "application/vnd.github+json");
   headers.set("Authorization", `Bearer ${token}`);
   headers.set("X-GitHub-Api-Version", API_VERSION);
   headers.set("User-Agent", "RepoTutor");

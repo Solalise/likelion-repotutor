@@ -1,3 +1,4 @@
+import { timedPage } from "@/lib/performance";
 import { notFound } from "next/navigation";
 import { PlatformShell } from "@/components/ui-platform/PlatformShell";
 import { LearningCourse } from "@/components/learning/Learning";
@@ -11,7 +12,7 @@ export async function generateMetadata({ params }: {
     const { topic } = await params;
     return { title: `${getCourse(topic)?.title ?? "찾을 수 없는 과정"} 기초 학습` };
 }
-export default async function Page({ params }: {
+async function Page({ params }: {
     params: Promise<{
         topic: string;
     }>;
@@ -22,3 +23,5 @@ export default async function Page({ params }: {
         notFound();
     return <PlatformShell><LearningCourse key={course.id} course={course}/></PlatformShell>;
 }
+
+export default timedPage("page.learn-topic.data", Page);

@@ -10,5 +10,6 @@ export async function requestSavedRecord(url: string, init: RequestInit, expecte
     || !data.draft || typeof data.draft !== "object" || Object.entries(expected).some(([key, value]) => data[key] !== value)) {
     throw new Error("일치하는 저장 기록을 확인하지 못했습니다. 성공으로 처리하지 않습니다. 결과 목록에서 다시 확인하세요.");
   }
+  if (init.method && init.method !== "GET" && typeof window !== "undefined") window.dispatchEvent(new Event("vulnlab:records-saved"));
   return data as SavedRecord;
 }

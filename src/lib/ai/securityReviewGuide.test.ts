@@ -95,3 +95,52 @@ it.runIf(process.env.RUN_ACTUAL_REPO_AI === "1")("verifies one real Groq explana
   mkdirSync("docs", { recursive: true });
   writeFileSync("docs/security-review-guide-live-examples.json", JSON.stringify({ source: "synthetic fixtures only; one real Groq call for explanations; all actions remain server-owned", ...result }, null, 2), "utf8");
 }, 65000);
+
+// The provider is mocked above; no network or real Groq credentials are used.
+it("restores validated AI prose only against the original durable sources and static decisions", async () => {
+  const { serializeAnalysis, restoreAnalysis, storedGuide } = await import("@/lib/repository/persistedAnalysis");
+  const durable = { ...analysis, source: "github" as const, collection: { source: "github" as const, commitSha: "a".repeat(40), discoveredFiles: 1, collectedFiles: 1, totalBytes: 0, durationMs: 0, partial: false } };
+  mock.request.mockResolvedValue(response(reply()));
+  const generated = storedGuide(await generateSecurityGuides(durable, "durable:valid"));
+  const stored = serializeAnalysis(durable);
+  const run = { analysisResult: stored, commitSha: durable.collection.commitSha, reviewGuide: generated };
+  const restored = restoreAnalysis(run, durable.repository)!;
+  expect(restored.savedReviewGuides).toEqual(generated);
+  // PostgreSQL JSONB may reorder object keys; that must not invalidate valid prose.
+  const reorder = (value: unknown): unknown => Array.isArray(value) ? value.map(reorder)
+    : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, reorder(item)])) : value;
+  expect(restoreAnalysis({ ...run, analysisResult: reorder(stored) }, durable.repository)!.savedReviewGuides).toEqual(generated);
+  expect(restored.sqlInjection).toEqual(stored.analysis.sqlInjection);
+  expect(restored.xss).toEqual(stored.analysis.xss);
+  const mutations = [
+    (bundle: typeof generated) => { bundle.guides[1].sources[0].location = "missing/file.ts:999"; },
+    (bundle: typeof generated) => { bundle.guides[1].sources[0].code = "inventedFunction()"; },
+    (bundle: typeof generated) => { bundle.guides[1].applicability = "not-applicable"; },
+    (bundle: typeof generated) => { bundle.guides[1].steps[0].sourceIds = ["other-commit-source"]; },
+    (bundle: typeof generated) => { bundle.guides[1].sources[0].reason += "\nAI 코드 설명: 이 코드는 안전합니다."; },
+  ];
+  for (const mutate of mutations) {
+    const altered = structuredClone(generated); mutate(altered);
+    const result = restoreAnalysis({ ...run, reviewGuide: altered }, durable.repository)!;
+    expect(result.savedReviewGuides).toEqual(stored.baseGuide);
+    expect(result.nodes).toEqual(stored.analysis.nodes);
+  }
+  expect(restoreAnalysis({ ...run, commitSha: "b".repeat(40) }, durable.repository)).toBeNull();
+  const other = structuredClone(stored);
+  other.baseGuide.guides[1].sources[0].code = "differentCommitCode()";
+  expect(restoreAnalysis({ ...run, analysisResult: other }, durable.repository)!.savedReviewGuides?.origin).toBe("fallback");
+});
+
+it("turns hallucinated mock responses into fallback and separates commit caches", async () => {
+  for (const text of ["missingFunction 함수를 사용하세요.", "missing/file.ts 코드를 읽으세요.", "취약점이 확정입니다."]) {
+    mock.request.mockResolvedValueOnce(response({ ...reply(), projectExplanation: text }));
+    expect((await generateSecurityGuides(analysis, `invalid:${text}`)).origin).toBe("fallback");
+  }
+  mock.request.mockResolvedValue(response(reply()));
+  const count = mock.request.mock.calls.length;
+  for (const sha of ["a".repeat(40), "b".repeat(40)]) {
+    const version = { ...analysis, collection: { source: "github" as const, commitSha: sha, discoveredFiles: 1, collectedFiles: 1, totalBytes: 0, durationMs: 0, partial: false } };
+    expect((await generateSecurityGuides(version, "commit-isolation")).origin).toBe("ai");
+  }
+  expect(mock.request).toHaveBeenCalledTimes(count + 2);
+});

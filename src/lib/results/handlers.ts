@@ -1,5 +1,6 @@
 import { currentUserId } from "@/lib/auth/currentUser";
-import { db } from "@/lib/db";
+import { db as database } from "@/lib/db";
+import { timedQueries } from "@/lib/performance";
 import { parseRecord } from "./validation";
 import { Prisma } from "@prisma/client";
 const headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
@@ -26,7 +27,7 @@ export async function handleResults(request: Request, id?: string): Promise<Resp
       const updated = await db.securityTestRecord.updateMany({ where: { id, userId, revision: body.revision }, data: { draft: parsed.draft, status: parsed.draft.status, revision: { increment: 1 } } });
       return updated.count ? json(await db.securityTestRecord.findFirst({ where: { id, userId } })) : json({ message: "다른 화면에서 변경되었습니다. 다시 조회하세요." }, 409);
     }
-    const analysis = await db.analysisRun.findFirst({ where: { requestedByUserId: userId, repositoryFullName: parsed.repositoryFullName, commitSha: parsed.commitSha, status: "COMPLETED" }, orderBy: { completedAt: "desc" } });
+    const analysis = await db.analysisRun.findFirst({ where: { requestedByUserId: userId, repositoryFullName: parsed.repositoryFullName, commitSha: parsed.commitSha, status: "COMPLETED" }, orderBy: { completedAt: "desc" }, select: { id: true } });
     if (!analysis) return json({ message: "본인이 완료한 저장소 분석과 SHA가 필요합니다." }, 403);
     return json(await db.securityTestRecord.create({ data: { userId, analysisRunId: analysis.id, ...parsed, status: parsed.draft.status, source: "MANUAL" } }), 201);
   } catch (error) {
@@ -36,3 +37,5 @@ export async function handleResults(request: Request, id?: string): Promise<Resp
     return json({ code: "RESULTS_UNAVAILABLE", message: "DB 연결 또는 기록 처리에 실패했습니다. 저장 완료를 확인하지 못했습니다. 초안을 유지하고 연결·인증서 상태를 확인한 뒤 다시 조회하세요." }, 503);
   }
 }
+
+const db = timedQueries(database, "results-api");

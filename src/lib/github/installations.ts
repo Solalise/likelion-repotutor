@@ -1,6 +1,8 @@
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { getGitHubUserAccessToken, githubJson } from "./api";
+import { cache } from "react";
+import { measure } from "@/lib/performance";
 
 export interface GitHubInstallationPayload {
   id: number;
@@ -26,14 +28,15 @@ export interface GitHubRepositoryPayload {
 export class GitHubAccessDeniedError extends Error {}
 
 // Never reconcile a truncated/partial snapshot as if it were the complete list.
-async function completeList<T extends { id: number }>(pathname: string, key: string, token: string): Promise<T[]> {
+async function completeList<T extends { id: number }>(pathname: string, key: string, token: string, onPage?: (durationMs: number) => void): Promise<T[]> {
   const items: T[] = [];
   const seen = new Set<number>();
   let expectedTotal: number | undefined;
   for (let page = 1; page <= 10; page += 1) {
-    const payload = await githubJson<Record<string, unknown>>(`${pathname}?per_page=100&page=${page}`, token, {
+    const started = performance.now();
+    const payload = await measure(`github.${key}.page`, () => githubJson<Record<string, unknown>>(`${pathname}?per_page=100&page=${page}`, token, {
       signal: AbortSignal.timeout(15_000),
-    });
+    })).finally(() => onPage?.(performance.now() - started));
     const total = payload.total_count;
     const batch = payload[key];
     if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0 || total > 1000
@@ -64,17 +67,70 @@ export function repositoryCanRead(repository: GitHubRepositoryPayload): boolean 
   return permissions?.pull === true || permissions?.push === true || permissions?.maintain === true || permissions?.admin === true;
 }
 
-export function listAccessibleRepositories(installationId: string, token: string): Promise<GitHubRepositoryPayload[]> {
+export const listAccessibleRepositories = cache(function listAccessibleRepositories(installationId: string, token: string): Promise<GitHubRepositoryPayload[]> {
   if (!/^\d+$/.test(installationId)) throw new Error("GitHub installation ID가 올바르지 않습니다.");
   return completeList<GitHubRepositoryPayload>(`/user/installations/${installationId}/repositories`, "repositories", token);
+});
+
+// RSC request-scoped reuse. API route handlers still perform fresh before/after checks.
+const userInstallations = cache(async (userId: string) => {
+  const token = await getGitHubUserAccessToken(userId);
+  return { token, installations: await completeList<GitHubInstallationPayload>("/user/installations", "installations", token) };
+});
+
+/** Check live permissions without rewriting every repository during page navigation. */
+export async function listUserRepositoryPermissions(userId: string) {
+  const { token, installations } = await userInstallations(userId);
+  const groups = await Promise.all(installations.filter(installationCanReadContents).map(async installation => {
+    const installationId = String(installation.id);
+    const repositories = await listAccessibleRepositories(installationId, token);
+    return repositories.filter(repositoryCanRead).map(repository => ({ installationId, repository }));
+  }));
+  return groups.flat();
 }
 
 export async function findAccessibleInstallation(userId: string, installationId: string): Promise<{ installation: GitHubInstallationPayload; token: string }> {
-  const token = await getGitHubUserAccessToken(userId);
-  const installations = await completeList<GitHubInstallationPayload>("/user/installations", "installations", token);
+  const { token, installations } = await userInstallations(userId);
   const installation = installations.find((item) => String(item.id) === installationId);
   if (installation) return { installation, token };
   throw new GitHubAccessDeniedError("현재 GitHub 사용자에게 허용된 installation이 아닙니다.");
+}
+
+/** Explicit list-load scope, also effective outside RSC. Never reuse across requests/users. */
+export function createInstallationPermissionReader(userId: string) {
+  const metrics = { githubCalls: 0, githubMs: 0 };
+  const onPage = (durationMs: number) => { metrics.githubCalls++; metrics.githubMs += durationMs; };
+  let tokenWork: Promise<string> | undefined;
+  let snapshot: Promise<GitHubInstallationPayload[]> | undefined;
+  const primeToken = () => tokenWork ??= getGitHubUserAccessToken(userId);
+  const repositories = new Map<string, Promise<GitHubRepositoryPayload[]>>();
+  const readRepositories = (installationId: string, token: string) => {
+    let work = repositories.get(installationId);
+    if (!work) {
+      if (!/^\d+$/.test(installationId)) return Promise.reject(new Error("INVALID_INSTALLATION_ID"));
+      work = completeList<GitHubRepositoryPayload>(`/user/installations/${installationId}/repositories`, "repositories", token, onPage);
+      repositories.set(installationId, work);
+    }
+    return work;
+  };
+  return {
+    metrics,
+    primeToken,
+    async findAccessibleInstallation(_userId: string, installationId: string) {
+      if (_userId !== userId) throw new GitHubAccessDeniedError("권한 조회 사용자 불일치");
+      const token = await primeToken();
+      snapshot ??= completeList<GitHubInstallationPayload>("/user/installations", "installations", token, onPage);
+      // User-token endpoints can run independently. Neither result is exposed until both checks pass.
+      void readRepositories(installationId, token).catch(() => {});
+      const installations = await snapshot;
+      const installation = installations.find(item => String(item.id) === installationId);
+      if (!installation) throw new GitHubAccessDeniedError("허용된 installation이 없습니다.");
+      return { installation, token };
+    },
+    listAccessibleRepositories(installationId: string, token: string) {
+      return readRepositories(installationId, token);
+    },
+  };
 }
 
 function permissionOf(repository: GitHubRepositoryPayload): "ADMIN" | "WRITE" | "READ" {

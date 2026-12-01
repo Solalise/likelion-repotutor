@@ -4,7 +4,7 @@ import { requireRepositoryAccess, repositoryAccessResponse, repositoryJson } fro
 import { getGithubAnalysisCache, githubAnalysisCacheKey } from "@/lib/repository/githubAnalysisCache";
 import { generateSecurityGuides } from "@/lib/ai/securityReviewGuide";
 import type { Prisma } from "@prisma/client";
-import { restoreAnalysis, storedGuide } from "@/lib/repository/persistedAnalysis";
+import { restoreAnalysis, storedGuide, validateStoredGuide } from "@/lib/repository/persistedAnalysis";
 
 export const runtime = "nodejs";
 export async function POST(request: Request, context: { params: Promise<{ connectionId: string }> }) {
@@ -22,7 +22,8 @@ export async function POST(request: Request, context: { params: Promise<{ connec
     const run = await db.analysisRun.findFirst({ where: { requestedByUserId: userId, repositoryId: connection.repositoryId, source: "CONNECTED_REPOSITORY", commitSha, status: "COMPLETED" }, orderBy: { completedAt: "desc" } });
     if (!run) return repositoryJson({ message: "완료된 분석 기록이 필요합니다." }, { status: 409 });
     const restored = restoreAnalysis(run, connection.repository.fullName);
-    if (run.reviewGuide && restored?.savedReviewGuides) {
+    if (run.analysisResult && !restored) return repositoryJson({ message: "저장된 분석 근거와 커밋이 일치하지 않습니다." }, { status: 409 });
+    if (run.reviewGuide && restored?.savedReviewGuides?.origin === "ai") {
       await requireRepositoryAccess(userId, connectionId);
       return repositoryJson({ ...restored.savedReviewGuides, cached: true, commitSha, repository: restored.repository });
     }
@@ -37,9 +38,12 @@ export async function POST(request: Request, context: { params: Promise<{ connec
     }
     const bundle = await generateSecurityGuides(analysis, `${userId}:${connectionId}`);
     await requireRepositoryAccess(userId, connectionId);
-    const safeBundle = storedGuide(bundle);
+    const cleaned = storedGuide(bundle);
+    const baseline = restored?.savedReviewGuides;
+    const safeBundle = bundle.origin === "ai" && baseline
+      ? validateStoredGuide(cleaned, baseline) ?? baseline : cleaned;
     // generateSecurityGuides returns AI text only after the existing server validator succeeds.
-    if (bundle.origin === "ai" && run.analysisResult) await db.analysisRun.update({ where: { id: run.id }, data: { reviewGuide: JSON.parse(JSON.stringify(safeBundle)) as Prisma.InputJsonValue } });
+    if (safeBundle.origin === "ai" && run.analysisResult) await db.analysisRun.update({ where: { id: run.id }, data: { reviewGuide: JSON.parse(JSON.stringify(safeBundle)) as Prisma.InputJsonValue } });
     return repositoryJson({ ...safeBundle, commitSha, repository: analysis.repository });
   } catch (error) { return repositoryAccessResponse(error); }
 }

@@ -47,18 +47,22 @@ export async function getInstallationAccessToken(installationId: string): Promis
 export function createInstallationFetcher(token: string): typeof fetch {
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const original = input instanceof Request ? new URL(input.url) : new URL(input.toString());
+    const headers = githubHeaders(token, init?.headers);
     let target = original;
     if (original.origin === "https://codeload.github.com") {
       const match = original.pathname.match(/^\/([^/]+)\/([^/]+)\/tar\.gz\/([0-9a-f]{40})$/i);
       if (!match) throw new Error("허용되지 않은 GitHub archive 경로입니다.");
       const [, owner, repo, sha] = match;
       target = new URL(`https://api.github.com/repos/${owner}/${repo}/tarball/${sha}`);
+      // The REST tarball endpoint negotiates GitHub media types, not codeload's gzip type.
+      // Its response is still a gzip archive. Other requests (including SHA) keep their Accept.
+      headers.set("Accept", "application/vnd.github+json");
     } else if (original.origin !== "https://api.github.com" && original.origin !== "https://github.com") {
       throw new Error("허용되지 않은 GitHub 요청 대상입니다.");
     }
     return fetch(target, {
       ...init,
-      headers: githubHeaders(token, init?.headers),
+      headers,
       redirect: "follow",
       cache: "no-store",
     });

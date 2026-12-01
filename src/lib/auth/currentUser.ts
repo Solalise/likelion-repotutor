@@ -1,4 +1,4 @@
-import { auth } from "@/auth";
+import { requestSession as auth } from "./requestSession";
 
 export async function currentUserId(): Promise<string | undefined> {
   const session = await auth();
